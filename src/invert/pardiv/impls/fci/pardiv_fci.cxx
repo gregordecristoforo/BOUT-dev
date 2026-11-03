@@ -70,8 +70,8 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   B = Field3D{0.0, localmesh};
 
   // Discrete operators from the grid file (Grad±, Div±, Interp±, ...)
-  ops.emplace(localmesh);
-  par = ops->getParallel();
+  ops = PetscOperators::getShared(localmesh);
+  par = &ops->parallel();
 
   setup();
 
@@ -127,15 +127,15 @@ void InvertParDivFci::setup() {
 
   // Only interior rows of the divergence are used
   const auto half_m_int = ops->diagonal(withSlices(0.5 * int_main, 0.0));
-  half_div_minus.emplace(half_m_int * par.Div_minus);
-  half_div_plus.emplace(half_m_int * par.Div_plus);
+  half_div_minus.emplace(half_m_int * par->Div_minus);
+  half_div_plus.emplace(half_m_int * par->Div_plus);
   interior_mask.emplace(makePetscCellVector(mapping, m_int));
 
   // Symbolic products; the values are set in assemble()
   BOUT_DO_PETSC(
-      MatDuplicate(par.Grad_plus.raw(), MAT_COPY_VALUES, grad_plus_scaled.get()));
+      MatDuplicate(par->Grad_plus.raw(), MAT_COPY_VALUES, grad_plus_scaled.get()));
   BOUT_DO_PETSC(
-      MatDuplicate(par.Grad_minus.raw(), MAT_COPY_VALUES, grad_minus_scaled.get()));
+      MatDuplicate(par->Grad_minus.raw(), MAT_COPY_VALUES, grad_minus_scaled.get()));
   BOUT_DO_PETSC(MatMatMult(half_div_minus->raw(), *grad_plus_scaled, MAT_INITIAL_MATRIX,
                            PETSC_DETERMINE, flux_plus.get()));
   BOUT_DO_PETSC(MatMatMult(half_div_plus->raw(), *grad_minus_scaled, MAT_INITIAL_MATRIX,
@@ -159,10 +159,10 @@ void InvertParDivFci::assemble() {
   B_c.applyParallelBoundary("parallel_neumann_o1");
 
   // diag(b±) Grad±
-  const auto b_plus = par.Interp_plus(B_c);
-  const auto b_minus = par.Interp_minus(B_c);
-  BOUT_DO_PETSC(MatCopy(par.Grad_plus.raw(), *grad_plus_scaled, SAME_NONZERO_PATTERN));
-  BOUT_DO_PETSC(MatCopy(par.Grad_minus.raw(), *grad_minus_scaled, SAME_NONZERO_PATTERN));
+  const auto b_plus = par->Interp_plus(B_c);
+  const auto b_minus = par->Interp_minus(B_c);
+  BOUT_DO_PETSC(MatCopy(par->Grad_plus.raw(), *grad_plus_scaled, SAME_NONZERO_PATTERN));
+  BOUT_DO_PETSC(MatCopy(par->Grad_minus.raw(), *grad_minus_scaled, SAME_NONZERO_PATTERN));
   BOUT_DO_PETSC(MatDiagonalScale(*grad_plus_scaled, b_plus.raw(), nullptr));
   BOUT_DO_PETSC(MatDiagonalScale(*grad_minus_scaled, b_minus.raw(), nullptr));
 

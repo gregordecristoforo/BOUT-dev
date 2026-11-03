@@ -67,6 +67,7 @@ RegisterUnavailableInvertParDiv registerinvertpardivfci{
 #include <bout/petsc_operators.hxx>
 #include <bout/petsclib.hxx>
 
+#include <memory>
 #include <optional>
 #include <petscksp.h>
 
@@ -118,8 +119,8 @@ private:
   Field3D withSlices(const Field3D& f, BoutReal virt) const;
 
   PetscLib lib;                      ///< PETSc initialised for our lifetime
-  std::optional<PetscOperators> ops; ///< Reads grid metadata
-  PetscOperators::Parallel par;      ///< Grad±, Div±, Interp±
+  std::shared_ptr<const PetscOperators> ops; ///< Shared with other users on the mesh
+  const PetscOperators::Parallel* par{nullptr}; ///< Grad±, Div±, Interp±, owned by ops
 
   std::optional<PetscCellOperator> boundary;                ///< Rows outside the interior
   std::optional<PetscForwardToCellOperator> half_div_minus; ///< ½ diag(m_int) Div−

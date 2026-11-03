@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -417,6 +418,16 @@ PetscOperators::Parallel PetscOperators::getParallel() const {
                   std::move(Interp_minus), std::move(Interp_plus),
 
                   std::move(Restrict_minus), std::move(Restrict_plus)};
+}
+
+std::shared_ptr<const PetscOperators> PetscOperators::getShared(Mesh* mesh) {
+  static std::map<Mesh*, std::weak_ptr<const PetscOperators>> instances;
+  auto shared = instances[mesh].lock();
+  if (!shared) {
+    shared = std::make_shared<const PetscOperators>(mesh);
+    instances[mesh] = shared;
+  }
+  return shared;
 }
 
 Field3D PetscOperators::Parallel::Div_par_K_Grad_par(const Field3D& K,

@@ -979,6 +979,24 @@ public:
   /// @returns A @ref Parallel struct containing all assembled operators.
   Parallel getParallel() const;
 
+  /// @brief Parallel operators, assembled on the first call and then cached.
+  ///
+  /// Unlike @ref getParallel, the operators are built only once per object.
+  const Parallel& parallel() const {
+    if (!cached_parallel) {
+      cached_parallel = std::make_unique<Parallel>(getParallel());
+    }
+    return *cached_parallel;
+  }
+
+  /// @brief Operators shared by all users on the same mesh.
+  ///
+  /// Reading the metadata and assembling the parallel operators is expensive, and
+  /// several components may need them (e.g. a conduction term and its
+  /// preconditioner). The first call creates the operators; later calls return the
+  /// same instance while any user still holds it.
+  static std::shared_ptr<const PetscOperators> getShared(Mesh* mesh);
+
 private:
   /// @brief Read a Field3D from the mesh, throwing if the field is absent.
   ///
@@ -1054,6 +1072,7 @@ private:
   }
 
   Mesh* mesh{nullptr};                     ///< Non-owning pointer to the BOUT++ mesh.
+  mutable std::unique_ptr<Parallel> cached_parallel; ///< Built by parallel()
   PetscCellMappingPtr cell_mapping;        ///< Cell-space index mapping.
   PetscLegMappingPtr forward_leg_mapping;  ///< Forward leg-space index mapping.
   PetscLegMappingPtr backward_leg_mapping; ///< Backward leg-space index mapping.
