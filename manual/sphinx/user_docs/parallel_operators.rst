@@ -258,6 +258,74 @@ more complete example comparing these PETSc operators with the existing
 field-based parallel operators on an FCI grid.
 
 
+.. _sec-pardiv-fci:
+
+Inverting parallel diffusion on FCI grids (``InvertParDiv`` type ``fci``)
+------------------------------------------------------------------------
+
+``InvertParDiv`` (``bout/invert_pardiv.hxx``) solves
+
+.. math::
+
+   \left[A + \nabla_\parallel\cdot\left(B \nabla_\parallel\right)\right] x = f
+
+and is typically used in physics-based preconditioners for stiff parallel
+diffusion (e.g. parallel heat conduction). The default ``cyclic``
+implementation needs field-aligned coordinates and 2D metrics. On FCI grids use
+
+.. code-block:: cfg
+
+   [pardiv]
+   type = fci
+
+The ``fci`` implementation assembles the operator from the support-operator
+matrices above,
+
+.. math::
+
+   M = \mathrm{diag}(A) + \frac{1}{2}\left[
+       D_- \,\mathrm{diag}(I_+ B)\, G_+ + D_+ \,\mathrm{diag}(I_- B)\, G_-\right]
+
+where :math:`G_\pm` = ``Grad_plus/minus``, :math:`D_\mp` = ``Div_minus/plus``
+and :math:`I_\pm` = ``Interp_plus/minus``. This is the same discretisation as
+``PetscOperators::Parallel::Div_par_K_Grad_par``. Rows outside the evolving
+interior are
+
+- x-boundary cells: identity, :math:`x = f`
+- parallel boundary (virtual) cells: Neumann, the virtual cell equals the
+  adjacent interior cell
+
+``A`` and ``B`` can be fully 3D (``setCoefA/B(const Field3D&)``); they do not
+need parallel slices. Changing the coefficients only changes the values of
+:math:`M`, not its sparsity pattern, so after the first call the matrices are
+updated in place. The linear system is solved with a PETSc KSP. The default is
+GMRES with block Jacobi; options are set in the ``petsc`` subsection:
+
+.. code-block:: cfg
+
+   [pardiv:petsc]
+   ksp_type = gmres
+   pc_type = hypre
+   pc_hypre_type = boomeramg
+   ksp_rtol = 1e-6
+
+   # Direct solve
+   # ksp_type = preonly
+   # pc_type = lu
+   # pc_factor_mat_solver_type = mumps
+
+A solve that stops at ``ksp_max_it`` is accepted (useful for a fixed number of
+inner iterations); any other KSP divergence throws a ``BoutException``. When
+the object is destroyed it prints the number of assemblies, solves and KSP
+iterations. ``-log_view`` shows the events ``ParDivFciAssemble`` and
+``ParDivFciSolve``.
+
+Requirements are the same as for ``PetscOperators``: PETSc, 3D metrics, the
+FCI transform, and the metadata listed above in the grid file. The integrated
+test ``tests/integrated/test-pardiv-fci`` checks that ``solve`` inverts
+``A f + Div_par_K_Grad_par(B, f)`` for several KSP/PC choices on 1 and 2
+processors.
+
 Relation to the standard parallel operators
 -------------------------------------------
 
