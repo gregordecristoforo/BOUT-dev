@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import numpy as np
+import pytest
 
 from boututils.run_wrapper import build_and_log, launch_safe
 from boutdata import collect
@@ -98,7 +99,8 @@ def analyse_path(path, plot=False, tol=1e-12):
         fig.savefig("diffusion.png")
 
 
-def test_petsc_operators():
+@pytest.fixture(scope="module")
+def executable():
     grid_path = "grid.fci.nc"
 
     # Generate grid file and store in temporary path
@@ -107,8 +109,9 @@ def test_petsc_operators():
     # Build executable
     build_and_log("test_petsc_operators")
 
-    nproc = 1
 
+@pytest.mark.parametrize("nproc", [1, 2])
+def test_petsc_operators(executable, nproc):
     _, out = launch_safe(
         "./test_petsc_operators",
         nproc=nproc,
