@@ -1,0 +1,51 @@
+[mesh]
+file = "grid.fci.nc"
+
+[mesh:paralleltransform]
+type = fci
+
+# Coefficients and test function for A f + Div_par(B Grad_par(f))
+[test]
+A = 1 + 0.5 * sin(z) * x
+B = -(1 + 0.3 * cos(y) + 0.2 * sin(z))
+f = sin(y) * (1 + x) + cos(z)
+
+[pardiv]
+type = fci
+
+# Direct solve. MUMPS so that it also works on more than one processor
+[pardiv_lu]
+type = fci
+
+[pardiv_lu:petsc]
+ksp_type = preonly
+pc_type = lu
+pc_factor_mat_solver_type = mumps
+
+[pardiv_gmres_bjacobi]
+type = fci
+
+[pardiv_gmres_bjacobi:petsc]
+ksp_type = gmres
+pc_type = bjacobi
+ksp_rtol = 1e-12
+ksp_max_it = 1000
+
+[pardiv_hypre]
+type = fci
+
+[pardiv_hypre:petsc]
+ksp_type = gmres
+pc_type = hypre
+pc_hypre_type = boomeramg
+ksp_rtol = 1e-12
+
+# The operator is not symmetric (Neumann rows), but CG with AMG still converges
+[pardiv_cg_hypre]
+type = fci
+
+[pardiv_cg_hypre:petsc]
+ksp_type = bcgs
+pc_type = hypre
+pc_hypre_type = boomeramg
+ksp_rtol = 1e-12
