@@ -27,4 +27,5 @@ In the build directory, under `tests/integrated/test-pardiv-fci/`:
     python rotating-ellipse.py -o grid.fci.nc
     ./test_pardiv_fci
 
-With the current skeleton backend it stops with "fci backend selected".
+Checks that the interior operator equals `A f + Div_par_K_Grad_par(B, f)`
+(relative error < 1e-12 on interior cells, for A = 0 and A != 0).
