@@ -1,12 +1,16 @@
-// Checks the interior operator of the fci InvertParDiv backend [notes §4.3]:
-//   M_int f == A f + PetscOperators::Parallel::Div_par_K_Grad_par(B, f)
-// on interior cells, for A = 0 and A != 0.
+// Tests of the fci InvertParDiv backend:
+// 1. Interior operator [notes §4.3]:
+//      M_int f == A f + PetscOperators::Parallel::Div_par_K_Grad_par(B, f)
+//    on interior cells, for A = 0 and A != 0.
+// 2. Round trip solve(M f) == f with LU, for f = 0 on x-boundary cells
+//    (x-boundary rows have RHS 0) [notes §4.5-4.7].
 
 #include "bout/bout.hxx"
 #include "bout/boutexception.hxx"
 #include "bout/field_factory.hxx"
 #include "bout/invert_pardiv.hxx"
 #include "bout/petsc_operators.hxx"
+#include "bout/petsclib.hxx"
 
 #include "../../../src/invert/pardiv/impls/fci/pardiv_fci.hxx"
 
@@ -38,11 +42,16 @@ int main(int argc, char** argv) {
     constexpr BoutReal tol = 1e-12;
     auto* factory = FieldFactory::get();
 
+    // Direct solve for the round trip
+    const PetscLib lib;
+    BOUT_DO_PETSC(PetscOptionsSetValue(nullptr, "-pardiv_ksp_type", "preonly"));
+    BOUT_DO_PETSC(PetscOptionsSetValue(nullptr, "-pardiv_pc_type", "lu"));
+
     auto inv = InvertParDiv::create(&Options::root()["pardiv"]);
     auto& fci = dynamic_cast<InvertParDivFci&>(*inv);
 
     const Field3D A = withSlices(factory->create3D("1 + 0.5*cos(z)"));
-    const Field3D B = withSlices(factory->create3D("1 + 0.1*sin(z)"));
+    const Field3D B = withSlices(factory->create3D("-(1 + 0.1*sin(z))"));
     const Field3D f = withSlices(factory->create3D("sin(y) + cos(z)"));
 
     const PetscOperators ops(bout::globals::mesh);
@@ -59,8 +68,20 @@ int main(int argc, char** argv) {
     const BoutReal err_a = relError(fci.applyInterior(f), A * f + div_k_grad);
     output.write("A != 0: relative error {:e}\n", err_a);
 
+    Field3D g = factory->create3D("sin(y) + cos(z)");
+    BOUT_FOR(i, g.getRegion("RGN_XGUARDS")) { g[i] = 0.0; }
+    const Field3D Mg = fci.apply(g);
+    const Field3D x = fci.solve(Mg);
+    const BoutReal err_rt = relError(x, g);
+    const BoutReal res_rt = relError(fci.apply(x), Mg);
+    output.write("Round trip: relative error {:e}, relative residual {:e}\n", err_rt,
+                 res_rt);
+
     if (!(err_a0 < tol) or !(err_a < tol)) {
       throw BoutException("Interior operator check failed (tol {:e})", tol);
+    }
+    if (!(err_rt < tol)) {
+      throw BoutException("Round trip check failed (tol {:e})", tol);
     }
   }
   BoutFinalise();

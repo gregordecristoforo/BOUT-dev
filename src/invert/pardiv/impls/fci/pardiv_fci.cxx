@@ -56,6 +56,47 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   A = withParallelSlices(Field3D(1.0, localmesh));
   B = withParallelSlices(Field3D(0.0, localmesh));
 
+  // Row masks m_int, m_virt, m_xb = 1 - m_int - m_virt [notes §3.7.2, §4.4]
+  const auto& mapping = ops.cellMapping();
+  m_int = PetscCellVector(mapping);
+  PetscCellVector m_virt(mapping);
+  PetscCellVector ones(mapping);
+  BOUT_DO_PETSC(VecSet(m_int.raw(), 0.0));
+  BOUT_DO_PETSC(VecSet(m_virt.raw(), 0.0));
+  BOUT_DO_PETSC(VecSet(ones.raw(), 1.0));
+
+  PetscScalar* x{nullptr};
+  BOUT_DO_PETSC(VecGetArray(m_int.raw(), &x));
+  mapping->mapOwnedInteriorCells(
+      [&](PetscInt row, Ind3D, int) { x[row - mapping->rowStart()] = 1.0; });
+  BOUT_DO_PETSC(VecRestoreArray(m_int.raw(), &x));
+
+  BOUT_DO_PETSC(VecGetArray(m_virt.raw(), &x));
+  mapping->mapLocalYup([&](PetscInt row, Ind3D) { x[row] = 1.0; });
+  mapping->mapLocalYdown([&](PetscInt row, Ind3D) { x[row] = 1.0; });
+  BOUT_DO_PETSC(VecRestoreArray(m_virt.raw(), &x));
+
+  const auto m_xb = ones - m_int - m_virt;
+
+  // Virtual cells: x_virt - x_interior = 0 (Neumann) [notes §3.7.1]
+  // x-boundary cells: identity, RHS 0.
+  // TODO: revisit; test Neumann x-boundary rows (x_b - x_int = 0) as well
+  const auto I = PetscCellOperator::diagonal(mapping, ones);
+  const auto S = makeNeumannOperator(mapping, BoundaryDirection::Both);
+  D_int = PetscCellOperator::diagonal(mapping, m_int);
+  boundary_rows = PetscCellOperator::diagonal(mapping, m_virt) * (I - S)
+                  + PetscCellOperator::diagonal(mapping, m_xb);
+
+  // KSP with options prefix -pardiv_ [notes §4.7]
+  BOUT_DO_PETSC(KSPCreate(BoutComm::get(), &ksp));
+  BOUT_DO_PETSC(KSPSetOptionsPrefix(ksp, "pardiv_"));
+  BOUT_DO_PETSC(KSPSetFromOptions(ksp));
+}
+
+InvertParDivFci::~InvertParDivFci() {
+  if (ksp != nullptr) {
+    KSPDestroy(&ksp);
+  }
 }
 
 // Coefficients need values on virtual cells for Interp±: Neumann copy [notes §4.2]
@@ -68,11 +109,7 @@ Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
 
 // M_int = diag(A) + ½[Div− diag(Interp+ B) Grad+ + Div+ diag(Interp− B) Grad−]
 // [notes §3.5 step 8, §4.3]
-PetscCellOperator InvertParDivFci::assemble() const {
-  // TODO: rebuilds the whole matrix every call; reuse structure, update values
-  //       [notes §4.8]
-  // TODO: boundary rows via masks, M = m_int·M_int + m_virt·(I − S) + m_xb
-  //       [notes §3.7.2, §4.5]
+PetscCellOperator InvertParDivFci::assembleInterior() const {
   const auto& p = parallel;
 
   // B on the forward / backward field-line segments, as diagonal matrices
@@ -89,14 +126,35 @@ PetscCellOperator InvertParDivFci::assemble() const {
 }
 
 Field3D InvertParDivFci::solve(const Field3D& f) {
-  const PetscCellOperator M = assemble();
+  // Reassemble only after setCoefA/B; otherwise reuse M and the KSP/PC [notes §4.8]
+  // TODO: revisit: Hermes-3 calls setCoefA/B on every precon call (gamma changes),
+  //       so this only helps once it caches on (t, gamma). Also consider reusing
+  //       the sparsity pattern and updating values in place (plan §3.6).
+  if (dirty) {
+    M = assemble();
+    BOUT_DO_PETSC(KSPSetOperators(ksp, M.raw(), M.raw()));
+    dirty = false;
+  }
 
-  PetscInt rows = 0, cols = 0;
-  BOUT_DO_PETSC(MatGetSize(M.raw(), &rows, &cols));
-  output_info.write("InvertParDivFci: assembled {:d} x {:d} matrix\n", rows, cols);
+  // b = diag(m_int) v: 0 on x-boundary and virtual rows [notes §4.6]
+  const auto& mapping = ops.cellMapping();
+  const auto b = PetscCellVector::pointwiseMultiply(
+      m_int, makePetscCellVector(mapping, withParallelSlices(f)));
 
-  // TODO: b = (m_int + m_xb)·f, KSPSolve, drop virtual cells [notes §4.6, §4.7]
-  throw BoutException("fci backend: matrix assembled, solve not implemented");
+  PetscCellVector x(mapping);
+  BOUT_DO_PETSC(KSPSolve(ksp, b.raw(), x.raw()));
+
+  KSPConvergedReason reason{};
+  BOUT_DO_PETSC(KSPGetConvergedReason(ksp, &reason));
+  if (reason <= 0) {
+    throw BoutException("InvertParDivFci: KSP did not converge (reason {:d})",
+                        static_cast<int>(reason));
+  }
+
+  // Drop virtual-cell values [notes §4.7]
+  Field3D result = toField3D(x, f);
+  result.clearParallelSlices();
+  return result;
 }
 
 #endif // BOUT_USE_METRIC_3D and BOUT_HAS_PETSC
