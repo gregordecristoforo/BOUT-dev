@@ -80,6 +80,12 @@ public:
     B = withParallelSlices(f);
   }
 
+  /// Apply the interior operator M_int to x (no boundary rows), for testing
+  /// [notes §4.3]
+  Field3D applyInterior(const Field3D& x) const {
+    return assemble()(withParallelSlices(x));
+  }
+
 private:
   Field3D A{1.0}, B{0.0};
 
