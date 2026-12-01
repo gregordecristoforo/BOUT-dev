@@ -8,8 +8,9 @@
  * Known issues:
  * ------------
  *
- * - Solve not implemented yet [notes §4.6, §4.7]
- * - Boundary rows not set explicitly yet [notes §3.7, §4.4, §4.5]
+ * - M is rebuilt from scratch whenever A or B change [notes §4.8]
+ * - x-boundary rows are identity with RHS 0; Neumann x-boundary rows still
+ *   to be tested [notes §3.7.1]
  * - Only considered 1 rank
  *
  **************************************************************************
@@ -53,13 +54,17 @@ RegisterUnavailableInvertParDiv registerinvertpardivfci{
 #include <bout/globals.hxx>
 #include <bout/utils.hxx>
 #include <bout/petsc_operators.hxx>
+#include <bout/petsclib.hxx>
 
-// TODO: KSP member + options from [pardiv] [notes §4.7]
 /// Solves M x = b with M = diag(A) + Div_par(B Grad_par) on an FCI grid [notes §4]
 class InvertParDivFci : public InvertParDiv {
 public:
   explicit InvertParDivFci(Options* opt, CELL_LOC location = CELL_CENTRE,
                              Mesh* mesh_in = bout::globals::mesh);
+  ~InvertParDivFci() override;
+  InvertParDivFci(const InvertParDivFci&) = delete;
+  InvertParDivFci& operator=(const InvertParDivFci&) = delete;
+
   using InvertParDiv::solve;
   Field3D solve(const Field3D& f) override;
 
@@ -70,6 +75,7 @@ public:
     ASSERT1(localmesh == f.getMesh());
     ASSERT1(location == f.getLocation());
     A = withParallelSlices(f);
+    dirty = true;
   }
 
   using InvertParDiv::setCoefB;
@@ -78,27 +84,45 @@ public:
     ASSERT1(localmesh == f.getMesh());
     ASSERT1(location == f.getLocation());
     B = withParallelSlices(f);
+    dirty = true;
   }
 
   /// Apply the interior operator M_int to x (no boundary rows), for testing
   /// [notes §4.3]
   Field3D applyInterior(const Field3D& x) const {
-    return assemble()(withParallelSlices(x));
+    return assembleInterior()(withParallelSlices(x));
   }
+
+  /// Apply the full matrix M (with boundary rows) to x, for testing [notes §4.5]
+  Field3D apply(const Field3D& x) const { return assemble()(withParallelSlices(x)); }
 
 private:
   Field3D A{1.0}, B{0.0};
 
+  PetscLib lib;
   // TODO: >1 rank needs PetscOperators column-layout fix (54a68824a)
   PetscOperators ops;  // reading FCI maps/weights from the grid: F, Bk, I±, w± [notes §3.2]
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]
+
+  // Row masks: interior, virtual and x-boundary cells [notes §3.7.2]
+  PetscCellVector m_int;
+  PetscCellOperator D_int;
+  // diag(m_virt)·(I − S) + diag(m_xb), fixed [notes §4.5]
+  PetscCellOperator boundary_rows;
+
+  PetscCellOperator M; // kept alive while the KSP uses it
+  KSP ksp{nullptr};
+  bool dirty{true}; // A or B changed since M was assembled [notes §4.8]
 
   /// Copy of f with communicated guard cells and parallel (yup/ydown) slices
   /// (Neumann copy into virtual cells) [notes §4.2]
   Field3D withParallelSlices(const Field3D& f) const;
 
   /// Build A + Div_par(B Grad_par) as a PETSc matrix [notes §3.5, §4.3]
-  PetscCellOperator assemble() const;
+  PetscCellOperator assembleInterior() const;
+
+  /// Full matrix M = diag(m_int)·M_int + boundary_rows [notes §4.5]
+  PetscCellOperator assemble() const { return D_int * assembleInterior() + boundary_rows; }
 
 };
 

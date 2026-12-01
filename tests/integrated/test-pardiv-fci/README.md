@@ -28,4 +28,5 @@ In the build directory, under `tests/integrated/test-pardiv-fci/`:
     ./test_pardiv_fci
 
 Checks that the interior operator equals `A f + Div_par_K_Grad_par(B, f)`
-(relative error < 1e-12 on interior cells, for A = 0 and A != 0).
+(relative error < 1e-12 on interior cells, for A = 0 and A != 0), and the
+round trip `solve(M f) == f` with LU (relative error < 1e-12).

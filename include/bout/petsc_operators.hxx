@@ -887,6 +887,9 @@ public:
   /// @returns A diagonal PetscCellOperator.
   PetscCellOperator diagonal(const Field3D& f) const;
 
+  /// @brief Return the cell-space index mapping.
+  const PetscCellMappingPtr& cellMapping() const { return cell_mapping; }
+
   /// @brief Build a diagonal forward-leg-space operator from a leg vector.
   ///
   /// @param v Forward leg vector of diagonal entries.
