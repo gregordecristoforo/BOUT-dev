@@ -47,6 +47,7 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
     : InvertParDiv(opt, location, mesh_in), ops(localmesh),
       // Grad±, Div±, Interp± with Neumann virtual cells built in [notes §3.4, §3.7]
       // TODO: Neumann chosen, not validated against sheath BCs [notes §3.7]
+      // Ben Dudson mentioned in BOUT++ meeting that Neuamann BCs should be sufficient
       parallel(ops.getParallel()) {
     if (!localmesh->isFci()) {
         throw BoutException("Mesh is not FCI");
