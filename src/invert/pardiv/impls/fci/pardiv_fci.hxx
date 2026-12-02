@@ -66,7 +66,7 @@ public:
   InvertParDivFci& operator=(const InvertParDivFci&) = delete;
 
   using InvertParDiv::solve;
-  Field3D solve(const Field3D& f) override;
+  Field3D solve(const Field3D& v) override;
 
   // A, B stored as Field3D (no z-average), with parallel slices [notes §4.1, §4.2]
   using InvertParDiv::setCoefA;
@@ -104,11 +104,10 @@ private:
   PetscOperators ops;  // reading FCI maps/weights from the grid: F, Bk, I±, w± [notes §3.2]
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]
 
-  // Row masks: interior, virtual and x-boundary cells [notes §3.7.2]
-  PetscCellVector m_int;
-  // WTF?  Needs a better name, or documentation, or both.
-  PetscCellOperator D_int;
-  // WTF?  cells or rows?
+  // Invariant cell masks [notes §3.7.2]
+  PetscCellVector m_int;        // Interior - no boundary or virtual
+  PetscCellOperator m_int_diag; // diag(m_int)
+  // WTF?  cells or rows?  why "boundary_rows"?  isn't this just the "b"?  "boundary"?
   // diag(m_virt)·(I − S) + diag(m_xb), invariant [notes §4.5]
   PetscCellOperator boundary_rows;
 

@@ -62,17 +62,16 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   const auto& mapping = ops.cellMapping();
   m_int = PetscCellVector(mapping);
   PetscCellVector m_virt(mapping);
-  PetscCellVector ones(mapping);
   // Not necessary to set to zeroes, they are defined to be zero-initialized?
   //BOUT_DO_PETSC(VecSet(m_int.raw(), 0.0));
   //BOUT_DO_PETSC(VecSet(m_virt.raw(), 0.0));
-  BOUT_DO_PETSC(VecSet(ones.raw(), 1.0));
 
   // These look abstract but are layout-specific.
 
-  // In the following, "row" is a misnomer.  It is the zero-based index into the local data block
-  // (x) of the cell that is being addressed by the 3d index.  The misnomer comes from
-  // mapOwnedInteriorCells, which calls it "row", for reasons that are not understood.
+  // In the following, "row" is some kind of a misnomer (probably not, but looks that way).  It is
+  // the zero-based index into the local data block (x) of the cell that is being addressed by the
+  // 3d index.  The misnomer comes from the map*() methods, which calls it "row", for reasons that
+  // are not understood.
   //
   // That neatly explains everything for m_virt.  But what about m_int?
   //
@@ -86,10 +85,15 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
       [&](PetscInt row, Ind3D, int) { x[row - mapping->rowStart()] = 1.0; });
   BOUT_DO_PETSC(VecRestoreArray(m_int.raw(), &x));
 
+  m_int_diag = PetscCellOperator::diagonal(mapping, m_int);
+
   BOUT_DO_PETSC(VecGetArray(m_virt.raw(), &x));
   mapping->mapLocalYup([&](PetscInt row, Ind3D) { x[row] = 1.0; });
   mapping->mapLocalYdown([&](PetscInt row, Ind3D) { x[row] = 1.0; });
   BOUT_DO_PETSC(VecRestoreArray(m_virt.raw(), &x));
+
+  PetscCellVector ones(mapping);
+  BOUT_DO_PETSC(VecSet(ones.raw(), 1.0));
 
   const auto m_xb = ones - m_int - m_virt;
 
@@ -98,7 +102,6 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   // TODO: revisit; test Neumann x-boundary rows (x_b - x_int = 0) as well
   const auto I = PetscCellOperator::diagonal(mapping, ones);
   const auto S = makeNeumannOperator(mapping, BoundaryDirection::Both);
-  D_int = PetscCellOperator::diagonal(mapping, m_int);
   boundary_rows = PetscCellOperator::diagonal(mapping, m_virt) * (I - S)
                   + PetscCellOperator::diagonal(mapping, m_xb);
 
@@ -141,10 +144,10 @@ PetscCellOperator InvertParDivFci::assembleInterior() const {
 }
 
 PetscCellOperator InvertParDivFci::assemble() const {
-    return D_int * assembleInterior() + boundary_rows;
+    return m_int_diag * assembleInterior() + boundary_rows;
 }
 
-Field3D InvertParDivFci::solve(const Field3D& f) {
+Field3D InvertParDivFci::solve(const Field3D& v) {
   // Reassemble only after setCoefA/B; otherwise reuse M and the KSP/PC [notes §4.8]
   // TODO: revisit: Hermes-3 calls setCoefA/B on every precon call (gamma changes),
   //       so this only helps once it caches on (t, gamma). Also consider reusing
@@ -158,7 +161,7 @@ Field3D InvertParDivFci::solve(const Field3D& f) {
   // b = diag(m_int) v: 0 on x-boundary and virtual rows [notes §4.6]
   const auto& mapping = ops.cellMapping();
   const auto b = PetscCellVector::pointwiseMultiply(
-      m_int, makePetscCellVector(mapping, withParallelSlices(f)));
+      m_int, makePetscCellVector(mapping, withParallelSlices(v)));
 
   PetscCellVector x(mapping);
   BOUT_DO_PETSC(KSPSolve(ksp, b.raw(), x.raw()));
@@ -171,7 +174,7 @@ Field3D InvertParDivFci::solve(const Field3D& f) {
   }
 
   // Drop virtual-cell values [notes §4.7]
-  Field3D result = toField3D(x, f);
+  Field3D result = toField3D(x, v);
   result.clearParallelSlices();
   return result;
 }
