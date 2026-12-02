@@ -11,7 +11,7 @@
  * - M is rebuilt from scratch whenever A or B change [notes §4.8]
  * - x-boundary rows are identity with RHS 0; Neumann x-boundary rows still
  *   to be tested [notes §3.7.1]
- * - Only considered 1 rank
+ * - Only considered 1 MPI rank
  *
  **************************************************************************
  * Copyright 2010 - 2022 BOUT++ contributors
@@ -66,7 +66,7 @@ public:
   InvertParDivFci& operator=(const InvertParDivFci&) = delete;
 
   using InvertParDiv::solve;
-  Field3D solve(const Field3D& f) override;
+  Field3D solve(const Field3D& v) override;
 
   // A, B stored as Field3D (no z-average), with parallel slices [notes §4.1, §4.2]
   using InvertParDiv::setCoefA;
@@ -100,14 +100,15 @@ private:
   Field3D A{1.0}, B{0.0};
 
   PetscLib lib;
+  // The following comment is probably AI-written and of unclear veracity.  The
+  // commit does not seem to exist anywhere, certainly not in BOUT-dev.
   // TODO: >1 rank needs PetscOperators column-layout fix (54a68824a)
   PetscOperators ops;  // reading FCI maps/weights from the grid: F, Bk, I±, w± [notes §3.2]
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]
 
-  // Row masks: interior, virtual and x-boundary cells [notes §3.7.2]
-  PetscCellVector m_int;
-  PetscCellOperator D_int;
-  // diag(m_virt)·(I − S) + diag(m_xb), fixed [notes §4.5]
+  // Invariant cell masks and related [notes §3.7.2, §4.5]
+  PetscCellVector m_interior;            // Interior - no boundary or virtual
+  PetscCellOperator m_interior_diagonal; // diag(m_interior)
   PetscCellOperator boundary_rows;
 
   PetscCellOperator M; // kept alive while the KSP uses it
@@ -122,8 +123,7 @@ private:
   PetscCellOperator assembleInterior() const;
 
   /// Full matrix M = diag(m_int)·M_int + boundary_rows [notes §4.5]
-  PetscCellOperator assemble() const { return D_int * assembleInterior() + boundary_rows; }
-
+  PetscCellOperator assemble() const;
 };
 
 namespace {
