@@ -106,8 +106,10 @@ private:
 
   // Row masks: interior, virtual and x-boundary cells [notes §3.7.2]
   PetscCellVector m_int;
+  // WTF?  Needs a better name, or documentation, or both.
   PetscCellOperator D_int;
-  // diag(m_virt)·(I − S) + diag(m_xb), fixed [notes §4.5]
+  // WTF?  cells or rows?
+  // diag(m_virt)·(I − S) + diag(m_xb), invariant [notes §4.5]
   PetscCellOperator boundary_rows;
 
   PetscCellOperator M; // kept alive while the KSP uses it
@@ -122,8 +124,7 @@ private:
   PetscCellOperator assembleInterior() const;
 
   /// Full matrix M = diag(m_int)·M_int + boundary_rows [notes §4.5]
-  PetscCellOperator assemble() const { return D_int * assembleInterior() + boundary_rows; }
-
+  PetscCellOperator assemble() const;
 };
 
 namespace {

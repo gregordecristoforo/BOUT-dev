@@ -44,14 +44,16 @@
 #include <cmath>
 
 InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
-    : InvertParDiv(opt, location, mesh_in), ops(localmesh),
+    : InvertParDiv(opt, location, mesh_in)
+    , ops(localmesh)
       // Grad±, Div±, Interp± with Neumann virtual cells built in [notes §3.4, §3.7]
       // TODO: Neumann chosen, not validated against sheath BCs [notes §3.7]
-      // Ben Dudson mentioned in BOUT++ meeting that Neuamann BCs should be sufficient
-      parallel(ops.getParallel()) {
-    if (!localmesh->isFci()) {
-        throw BoutException("Mesh is not FCI");
-    }
+      // Ben Dudson mentioned in BOUT++ meeting that Neumann BCs should be sufficient
+    , parallel(ops.getParallel())
+{
+  if (!localmesh->isFci()) {
+      throw BoutException("Mesh is not FCI");
+  }
 
   A = withParallelSlices(Field3D(1.0, localmesh));
   B = withParallelSlices(Field3D(0.0, localmesh));
@@ -61,9 +63,22 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   m_int = PetscCellVector(mapping);
   PetscCellVector m_virt(mapping);
   PetscCellVector ones(mapping);
-  BOUT_DO_PETSC(VecSet(m_int.raw(), 0.0));
-  BOUT_DO_PETSC(VecSet(m_virt.raw(), 0.0));
+  // Not necessary to set to zeroes, they are defined to be zero-initialized?
+  //BOUT_DO_PETSC(VecSet(m_int.raw(), 0.0));
+  //BOUT_DO_PETSC(VecSet(m_virt.raw(), 0.0));
   BOUT_DO_PETSC(VecSet(ones.raw(), 1.0));
+
+  // These look abstract but are layout-specific.
+
+  // In the following, "row" is a misnomer.  It is the zero-based index into the local data block
+  // (x) of the cell that is being addressed by the 3d index.  The misnomer comes from
+  // mapOwnedInteriorCells, which calls it "row", for reasons that are not understood.
+  //
+  // That neatly explains everything for m_virt.  But what about m_int?
+  //
+  // For m_int, the indices provided by mapOwnedInteriorCells are *global* hence we subtract the
+  // rowStart, which is the value with which row starts (see that function).  It would have been
+  // cleaner to provide mapLocalInteriorCells.
 
   PetscScalar* x{nullptr};
   BOUT_DO_PETSC(VecGetArray(m_int.raw(), &x));
@@ -123,6 +138,10 @@ PetscCellOperator InvertParDivFci::assembleInterior() const {
            * 0.5;
 
   return ops.diagonal(A) + L;
+}
+
+PetscCellOperator InvertParDivFci::assemble() const {
+    return D_int * assembleInterior() + boundary_rows;
 }
 
 Field3D InvertParDivFci::solve(const Field3D& f) {
