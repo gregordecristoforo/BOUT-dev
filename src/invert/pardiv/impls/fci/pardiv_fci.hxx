@@ -105,8 +105,8 @@ private:
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]
 
   // Invariant cell masks [notes §3.7.2]
-  PetscCellVector m_int;        // Interior - no boundary or virtual
-  PetscCellOperator m_int_diag; // diag(m_int)
+  PetscCellVector m_interior;            // Interior - no boundary or virtual
+  PetscCellOperator m_interior_diagonal; // diag(m_int)
   // WTF?  cells or rows?  why "boundary_rows"?  isn't this just the "b"?  "boundary"?
   // diag(m_virt)·(I − S) + diag(m_xb), invariant [notes §4.5]
   PetscCellOperator boundary_rows;

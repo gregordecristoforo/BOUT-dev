@@ -43,6 +43,26 @@
 
 #include <cmath>
 
+/* Internal notes
+
+   Important facts about petsc vectors:
+
+   - the name for an element of a vector is its "row", which is very confusing,
+     but think column vectors a la Fortran and things make sense
+   - vectors are split by petsc across multiple MPI ranks and so far as I can
+     tell, one such portion of a vector is a single contiguous piece of memory
+     in the rank
+   - the mapping->rowStart() value is the global index of the first element
+     in the rank, and rowEnd() is the limit value (end+1)
+
+   What I believe to be true:
+
+   - the cell space is square (not geometrically but computationally)
+   - rows are laid out along the poloidal dimension (probably counterclockwise
+     from z=0 along R away from the center, but I don't know that either)
+
+   What is a cell?
+ */
 InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
     : InvertParDiv(opt, location, mesh_in)
     , ops(localmesh)
@@ -58,52 +78,72 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   A = withParallelSlices(Field3D(1.0, localmesh));
   B = withParallelSlices(Field3D(0.0, localmesh));
 
-  // Row masks m_int, m_virt, m_xb = 1 - m_int - m_virt [notes §3.7.2, §4.4]
-  const auto& mapping = ops.cellMapping();
-  m_int = PetscCellVector(mapping);
-  PetscCellVector m_virt(mapping);
-  // Not necessary to set to zeroes, they are defined to be zero-initialized?
-  //BOUT_DO_PETSC(VecSet(m_int.raw(), 0.0));
-  //BOUT_DO_PETSC(VecSet(m_virt.raw(), 0.0));
-
-  // These look abstract but are layout-specific.
-
-  // In the following, "row" is some kind of a misnomer (probably not, but looks that way).  It is
-  // the zero-based index into the local data block (x) of the cell that is being addressed by the
-  // 3d index.  The misnomer comes from the map*() methods, which calls it "row", for reasons that
-  // are not understood.
-  //
-  // That neatly explains everything for m_virt.  But what about m_int?
-  //
-  // For m_int, the indices provided by mapOwnedInteriorCells are *global* hence we subtract the
-  // rowStart, which is the value with which row starts (see that function).  It would have been
-  // cleaner to provide mapLocalInteriorCells.
-
+  // The mapping covers *all* the cells - interior, x-boundary, virtual forward/backward (or
+  // up/down, if you're in that mood).
+  const PetscCellMappingPtr& mapping = ops.cellMapping();
   PetscScalar* x{nullptr};
-  BOUT_DO_PETSC(VecGetArray(m_int.raw(), &x));
-  mapping->mapOwnedInteriorCells(
-      [&](PetscInt row, Ind3D, int) { x[row - mapping->rowStart()] = 1.0; });
-  BOUT_DO_PETSC(VecRestoreArray(m_int.raw(), &x));
 
-  m_int_diag = PetscCellOperator::diagonal(mapping, m_int);
+  // Element masks m_interior, m_virtual, m_x_boundary [notes §3.7.2, §4.4]
+  //
+  // These select elements in a vector.
 
-  BOUT_DO_PETSC(VecGetArray(m_virt.raw(), &x));
-  mapping->mapLocalYup([&](PetscInt row, Ind3D) { x[row] = 1.0; });
-  mapping->mapLocalYdown([&](PetscInt row, Ind3D) { x[row] = 1.0; });
-  BOUT_DO_PETSC(VecRestoreArray(m_virt.raw(), &x));
+  // m_interior is storage that is 1 for all the interior cells, which does not include the x
+  // boundary regions.
+
+  m_interior = PetscCellVector(mapping);
+  BOUT_DO_PETSC(VecGetArray(m_interior.raw(), &x));
+  mapping->mapOwnedInteriorCells([&](PetscInt row, Ind3D, int) {
+      // Here, the element indices provided by mapOwnedInteriorCells are *global*, hence subtract
+      // rowStart.
+      //
+      // TODO: It would have been cleaner to provide mapLocalInteriorCells, like there is a
+      // mapLocalField.
+      x[row - mapping->rowStart()] = 1.0;
+  });
+  BOUT_DO_PETSC(VecRestoreArray(m_interior.raw(), &x));
+
+  // m_interior_diagonal is invariant and reused, so cache it.
+
+  m_interior_diagonal = PetscCellOperator::diagonal(mapping, m_interior);
+
+  PetscCellVector m_virtual(mapping);
+  BOUT_DO_PETSC(VecGetArray(m_virtual.raw(), &x));
+  mapping->mapLocalYup([&](PetscInt row, Ind3D) {
+      // Local index
+      x[row] = 1.0;
+  });
+  mapping->mapLocalYdown([&](PetscInt row, Ind3D) {
+      // Local index
+      x[row] = 1.0;
+  });
+  BOUT_DO_PETSC(VecRestoreArray(m_virtual.raw(), &x));
 
   PetscCellVector ones(mapping);
   BOUT_DO_PETSC(VecSet(ones.raw(), 1.0));
 
-  const auto m_xb = ones - m_int - m_virt;
+  // x boundary is everything that isn't something else [notes §3.7.2, §4.4]
+  const auto m_x_boundary = ones - m_interior - m_virtual;
 
+  // What are we creating here??
+  //
   // Virtual cells: x_virt - x_interior = 0 (Neumann) [notes §3.7.1]
   // x-boundary cells: identity, RHS 0.
   // TODO: revisit; test Neumann x-boundary rows (x_b - x_int = 0) as well
+
+  // Here I is a diagonal matrix on all cells of all kinds
   const auto I = PetscCellOperator::diagonal(mapping, ones);
+
+  // The Neumann operator copies the cells from the interior/x layer into the virtual layers.
   const auto S = makeNeumannOperator(mapping, BoundaryDirection::Both);
-  boundary_rows = PetscCellOperator::diagonal(mapping, m_virt) * (I - S)
-                  + PetscCellOperator::diagonal(mapping, m_xb);
+  // How does this make sense?  It negates off-diagonal items...  But it's essentially math,
+  // I need not understand it.
+  const auto M_virtual = (I - S);
+
+  // whose boundary?  why rows?
+  // this is a matrix, which is why it is called what it is called...
+  // the diag makes sense b/c the matrix is square
+  boundary_rows = PetscCellOperator::diagonal(mapping, m_virtual) * M_virtual
+                  + PetscCellOperator::diagonal(mapping, m_x_boundary);
 
   // KSP with options prefix -pardiv_ [notes §4.7]
   BOUT_DO_PETSC(KSPCreate(BoutComm::get(), &ksp));
@@ -125,7 +165,7 @@ Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
   return result;
 }
 
-// M_int = diag(A) + ½[Div− diag(Interp+ B) Grad+ + Div+ diag(Interp− B) Grad−]
+// m_interior = diag(A) + ½[Div− diag(Interp+ B) Grad+ + Div+ diag(Interp− B) Grad−]
 // [notes §3.5 step 8, §4.3]
 PetscCellOperator InvertParDivFci::assembleInterior() const {
   const auto& p = parallel;
@@ -144,7 +184,7 @@ PetscCellOperator InvertParDivFci::assembleInterior() const {
 }
 
 PetscCellOperator InvertParDivFci::assemble() const {
-    return m_int_diag * assembleInterior() + boundary_rows;
+    return m_interior_diagonal * assembleInterior() + boundary_rows;
 }
 
 Field3D InvertParDivFci::solve(const Field3D& v) {
@@ -158,10 +198,10 @@ Field3D InvertParDivFci::solve(const Field3D& v) {
     dirty = false;
   }
 
-  // b = diag(m_int) v: 0 on x-boundary and virtual rows [notes §4.6]
+  // b = diag(m_interior) v: 0 on x-boundary and virtual rows [notes §4.6]
   const auto& mapping = ops.cellMapping();
   const auto b = PetscCellVector::pointwiseMultiply(
-      m_int, makePetscCellVector(mapping, withParallelSlices(v)));
+      m_interior, makePetscCellVector(mapping, withParallelSlices(v)));
 
   PetscCellVector x(mapping);
   BOUT_DO_PETSC(KSPSolve(ksp, b.raw(), x.raw()));
