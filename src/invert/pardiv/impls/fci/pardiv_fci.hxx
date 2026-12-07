@@ -104,11 +104,9 @@ private:
   PetscOperators ops;  // reading FCI maps/weights from the grid: F, Bk, I±, w± [notes §3.2]
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]
 
-  // Invariant cell masks [notes §3.7.2]
+  // Invariant cell masks and related [notes §3.7.2, §4.5]
   PetscCellVector m_interior;            // Interior - no boundary or virtual
-  PetscCellOperator m_interior_diagonal; // diag(m_int)
-  // WTF?  cells or rows?  why "boundary_rows"?  isn't this just the "b"?  "boundary"?
-  // diag(m_virt)·(I − S) + diag(m_xb), invariant [notes §4.5]
+  PetscCellOperator m_interior_diagonal; // diag(m_interior)
   PetscCellOperator boundary_rows;
 
   PetscCellOperator M; // kept alive while the KSP uses it
