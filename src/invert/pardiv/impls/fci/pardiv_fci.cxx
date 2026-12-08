@@ -57,6 +57,9 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   B = withParallelSlices(Field3D(0.0, localmesh));
 
   // Row masks m_int, m_virt, m_xb = 1 - m_int - m_virt [notes §3.7.2, §4.4]
+  //   m_int_i  = 1 if i is an interior cell,              else 0
+  //   m_virt_i = 1 if i is a virtual (yup/ydown) cell,    else 0
+  //   m_xb_i   = 1 - m_int_i - m_virt_i  (x-boundary cells)
   const auto& mapping = ops.cellMapping();
   m_int = PetscCellVector(mapping);
   PetscCellVector m_virt(mapping);
@@ -81,6 +84,17 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   // Virtual cells: x_virt - x_interior = 0 (Neumann) [notes §3.7.1]
   // x-boundary cells: identity, RHS 0.
   // TODO: revisit; test Neumann x-boundary rows (x_b - x_int = 0) as well
+  //
+  //   (S x)_i = x_i               for interior and x-boundary rows i
+  //   (S x)_k = x_{int(k)}        for virtual rows k, int(k) = adjacent interior cell
+  //
+  //   boundary_rows = diag(m_virt) (I - S) + diag(m_xb)
+  //
+  // i.e. row by row (interior rows are zero here, filled by D_int M_int in assemble()):
+  //   virtual cell k:     x_k - x_{int(k)} = 0
+  //   x-boundary cell i:  x_i              = b_i  (= 0, see solve())
+  //
+  //   D_int = diag(m_int)
   const auto I = PetscCellOperator::diagonal(mapping, ones);
   const auto S = makeNeumannOperator(mapping, BoundaryDirection::Both);
   D_int = PetscCellOperator::diagonal(mapping, m_int);
@@ -100,6 +114,7 @@ InvertParDivFci::~InvertParDivFci() {
 }
 
 // Coefficients need values on virtual cells for Interp±: Neumann copy [notes §4.2]
+//   f_k = f_{int(k)}   for every virtual cell k (yup/ydown parallel slices)
 Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
   Field3D result = copy(f); // own data, so we don't modify the caller's field
   localmesh->communicate(result);
@@ -109,19 +124,35 @@ Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
 
 // M_int = diag(A) + ½[Div− diag(Interp+ B) Grad+ + Div+ diag(Interp− B) Grad−]
 // [notes §3.5 step 8, §4.3]
+//
+// Operators from PetscOperators::Parallel [notes §3.2-3.4]:
+//   Interp+ = ½(F + I+),                     Interp− = ½(Bk + I−)        (L± ← C)
+//   Grad+   = diag(1/dl+) (F − I+),          Grad−   = diag(1/dl−) (I− − Bk)
+//   Div−    = −diag(1/dV) Grad+ᵀ diag(dV_leg+)                          (C ← L+)
+//   Div+    = −diag(1/dV) Grad−ᵀ diag(dV_leg−)                          (C ← L−)
+// with dl± = Interp±(dl), dV_leg± = Interp±(dV) w±, dl = dy √g_22, dV = J dx dy dz.
+//
+// Continuous equation discretised here: A x + ∇∥·(B ∇∥x)
 PetscCellOperator InvertParDivFci::assembleInterior() const {
   const auto& p = parallel;
 
   // B on the forward / backward field-line segments, as diagonal matrices
   // [notes §3.5 step 5]
+  //   B+ = diag(Interp+ B) = diag(½(B(forward end) + B(cell)))   on L+
+  //   B− = diag(Interp− B) = diag(½(B(backward end) + B(cell)))  on L−
   const auto B_plus = ops.diagonal(p.Interp_plus(B));
   const auto B_minus = ops.diagonal(p.Interp_minus(B));
 
   // Div_par(B Grad_par), averaged over the two sides (as in Div_par_K_Grad_par)
   // [notes §3.5 steps 6-7]
+  //   fluxes on legs:  q+ = B+ Grad+ x,   q− = B− Grad− x
+  //   L x = ½ [ Div− q+ + Div+ q− ]
+  //       = ½ [ Div− diag(Interp+ B) Grad+ + Div+ diag(Interp− B) Grad− ] x
+  //       ≈ ∇∥·(B ∇∥x)
   auto L = (p.Div_minus * B_plus * p.Grad_plus + p.Div_plus * B_minus * p.Grad_minus)
            * 0.5;
 
+  //   M_int = diag(A) + L
   return ops.diagonal(A) + L;
 }
 
@@ -130,6 +161,8 @@ Field3D InvertParDivFci::solve(const Field3D& f) {
   // TODO: revisit: Hermes-3 calls setCoefA/B on every precon call (gamma changes),
   //       so this only helps once it caches on (t, gamma). Also consider reusing
   //       the sparsity pattern and updating values in place (plan §3.6).
+  //   M = diag(m_int) M_int + diag(m_virt) (I − S) + diag(m_xb)    [notes §4.5]
+  //     = D_int * assembleInterior() + boundary_rows
   if (dirty) {
     M = assemble();
     BOUT_DO_PETSC(KSPSetOperators(ksp, M.raw(), M.raw()));
@@ -137,10 +170,16 @@ Field3D InvertParDivFci::solve(const Field3D& f) {
   }
 
   // b = diag(m_int) v: 0 on x-boundary and virtual rows [notes §4.6]
+  //   b_i = v_i (interior),  b_k = 0 (virtual),  b_i = 0 (x-boundary)
   const auto& mapping = ops.cellMapping();
   const auto b = PetscCellVector::pointwiseMultiply(
       m_int, makePetscCellVector(mapping, withParallelSlices(f)));
 
+  // Solve M x = b, i.e. row by row:
+  //   interior cell i:    (diag(A) x + ½[Div− diag(Interp+ B) Grad+
+  //                                     + Div+ diag(Interp− B) Grad−] x)_i = v_i
+  //   virtual cell k:     x_k − x_{int(k)} = 0
+  //   x-boundary cell i:  x_i              = 0
   PetscCellVector x(mapping);
   BOUT_DO_PETSC(KSPSolve(ksp, b.raw(), x.raw()));
 
