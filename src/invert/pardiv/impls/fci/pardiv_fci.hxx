@@ -100,6 +100,8 @@ private:
   Field3D A{1.0}, B{0.0};
 
   PetscLib lib;
+  // The following comment is probably AI-written and of unclear veracity.  The
+  // commit does not seem to exist anywhere, certainly not in BOUT-dev.
   // TODO: >1 rank needs PetscOperators column-layout fix (54a68824a)
   PetscOperators ops;  // reading FCI maps/weights from the grid: F, Bk, I±, w± [notes §3.2]
   PetscOperators::Parallel parallel; // Grad±, Div±, Interp± [notes §3.3, §3.4]

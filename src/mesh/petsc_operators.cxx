@@ -15,6 +15,8 @@
 #include "bout/region.hxx"
 #include "bout/utils.hxx"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -49,6 +51,7 @@ void PetscIndexMapping::buildPermutation(PetscInt nlocal, PetscInt nglobal,
   // the mesh.  This is needed because the PETSc indices depend on the
   // number of processors.
   BOUT_DO_PETSC(MatCreate(BoutComm::get(), &mat_stored_to_petsc));
+  printf("%d: set sizes global %d local %d\n", getpid(), nglobal, nlocal);
   BOUT_DO_PETSC(MatSetSizes(mat_stored_to_petsc, nlocal, nlocal, nglobal, nglobal));
   BOUT_DO_PETSC(MatSetType(mat_stored_to_petsc, MATMPIAIJ));
 
@@ -121,6 +124,7 @@ PetscCellMapping::PetscCellMapping(const Field3D& cell_number,
   std::vector<int> local_indices;
   const auto push_region = [&](const Region<Ind3D>& region, const Field3D& values) {
     BOUT_FOR_SERIAL(i, region) { local_indices.push_back(ROUND(values[i])); }
+    printf("%d: push_region %d\n", getpid(), (int)local_indices.size());
   };
   push_region(evolving_region, this->cell_number);
   push_region(xin_region, this->cell_number);
@@ -443,6 +447,8 @@ PetscCellOperator makeNeumannOperator(const PetscCellMappingPtr& mapping,
 
   const PetscInt n_global = mapping->globalSize();
   const PetscInt n_local = mapping->localSize();
+
+  printf("%d: global %d local %d\n", getpid(), n_global, n_local);
 
   // Temporary matrix in stored-column ordering.
   // Each row has at most one nonzero (either diagonal or the interior

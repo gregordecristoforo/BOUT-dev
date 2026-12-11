@@ -63,6 +63,39 @@
      from z=0 along R away from the center, but I don't know that either)
 
    What is a cell?
+
+   TODO LIST / PRIORITIES
+
+   Test it from hermes (test the math)
+
+   Do it for multiple MPI ranks (this has issues)
+
+    - blows up in makeNeumannOperator in the last MatMatMult step with
+      this error message:
+         MatMatMult(*temp, mapping->getPetscToStored(), MAT_INITIAL_MATRIX, PETSC_DETERMINE, out.get())
+         failed at /home/larstha/p/bout++/BOUT-dev/src/mesh/petsc_operators.cxx:556 with 60 [Nonconforming object sizes]
+      The line number is correct.
+
+      // Looks like the vector is divided unevenly.
+
+      164565: global 4828 local 1983
+      164566: global 4828 local 2845
+      [1]PETSC ERROR: --------------------- Error Message --------------------------------------------------------------
+      [1]PETSC ERROR: Nonconforming object sizes
+      [1]PETSC ERROR: Matrix local dimensions are incompatible, (2414, 4828) != (1983,4828)
+
+      // This is in buildPermutation and it's interesting that the first one is off while the second one looks good,
+      // so where is the first one?
+
+167184: set sizes global 4828 local 1983
+167185: set sizes global 4828 local 2845
+        ...
+167184: set sizes global 2560 local 1280
+167185: set sizes global 2560 local 1280
+
+   Reuse M when possible, don't recompute if inputs (?) have not changed
+
+   In general optimize
  */
 InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
     : InvertParDiv(opt, location, mesh_in)
@@ -78,6 +111,7 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
 
   A = withParallelSlices(Field3D(1.0, localmesh));
   B = withParallelSlices(Field3D(0.0, localmesh));
+  dirty = true;
 
   // The mapping covers all the cells - interior, x-boundary, virtual up/down (aka fwd/backwd?)
   const PetscCellMappingPtr& mapping{ops.cellMapping()};
@@ -138,15 +172,19 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   const PetscCellOperator I{PetscCellOperator::diagonal(mapping, ones)};
 
   // The Neumann operator copies the cells from the interior/x layer into the virtual layers.
+  // Note we don't need this to be parallel, so if it blows up we could make it serial by somehow
+  // bringing the entire mapping home and doing it locally and then distributing the result.
+  // We should expect thousands of ranks in a realistic simulation.
   const PetscCellOperator S{makeNeumannOperator(mapping, BoundaryDirection::Both)};
   // S is 4800x2 where each row appears to be (index, 1) which scarcely makes sense to me
   // Ah, matrices are or can be sparse so for row y: (x, value) this is (y, x) => value
   // So an identity will have row z: (z, 1) entries
   // Vectors are not sparse I think.
-  auto zapp = PetscCellOperator::diagonal(mapping, m_virtual) * (I-S) + PetscCellOperator::diagonal(mapping, m_x_boundary);
-  PetscViewer viewer;
-  PetscViewerASCIIOpen(PETSC_COMM_WORLD,"mat.output",&viewer);
-  MatView(zapp.raw(),viewer);
+  //
+  //  auto zapp = PetscCellOperator::diagonal(mapping, m_virtual) * (I-S) + PetscCellOperator::diagonal(mapping, m_x_boundary);
+  //  PetscViewer viewer;
+  //  PetscViewerASCIIOpen(PETSC_COMM_WORLD,"mat.output",&viewer);
+  //  MatView(zapp.raw(),viewer);
   //VecView(m_x_boundary.raw(), viewer);
 
   // WTF?  cells or rows?  why "boundary_rows"?  isn't this just the "b"?  "boundary"?
@@ -185,13 +223,13 @@ PetscCellOperator InvertParDivFci::assembleInterior() const {
 
   // B on the forward / backward field-line segments, as diagonal matrices
   // [notes §3.5 step 5]
-  const auto B_plus = ops.diagonal(p.Interp_plus(B));
-  const auto B_minus = ops.diagonal(p.Interp_minus(B));
+  const PetscForwardLegOperator B_plus = ops.diagonal(p.Interp_plus(B));
+  const PetscBackwardLegOperator B_minus = ops.diagonal(p.Interp_minus(B));
 
   // Div_par(B Grad_par), averaged over the two sides (as in Div_par_K_Grad_par)
   // [notes §3.5 steps 6-7]
-  auto L = (p.Div_minus * B_plus * p.Grad_plus + p.Div_plus * B_minus * p.Grad_minus)
-           * 0.5;
+  PetscCellOperator L =
+      (p.Div_minus * B_plus * p.Grad_plus + p.Div_plus * B_minus * p.Grad_minus) * 0.5;
 
   return ops.diagonal(A) + L;
 }
