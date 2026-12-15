@@ -71,21 +71,11 @@ public:
   // A, B stored as Field3D (no z-average), with parallel slices [notes §4.1, §4.2]
   using InvertParDiv::setCoefA;
   void setCoefA(const Field2D& f) override { setCoefA(Field3D(f)); }
-  void setCoefA(const Field3D& f) override {
-    ASSERT1(localmesh == f.getMesh());
-    ASSERT1(location == f.getLocation());
-    A = withParallelSlices(f);
-    dirty = true;
-  }
+  void setCoefA(const Field3D& f) override;
 
   using InvertParDiv::setCoefB;
   void setCoefB(const Field2D& f) override { setCoefB(Field3D(f)); }
-  void setCoefB(const Field3D& f) override {
-    ASSERT1(localmesh == f.getMesh());
-    ASSERT1(location == f.getLocation());
-    B = withParallelSlices(f);
-    dirty = true;
-  }
+  void setCoefB(const Field3D& f) override;
 
   /// Apply the interior operator M_int to x (no boundary rows), for testing
   /// [notes §4.3]

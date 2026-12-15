@@ -184,9 +184,29 @@ InvertParDivFci::~InvertParDivFci() {
   }
 }
 
+// TODO: If f is frequently unchanged in the calls to setCoefA / setCoefB (unknown; empirical), then
+// only dirty if f has changed.  See notes further down about this, in solve(): we may have to
+// facilitate this higher up, and indeed the higher layer may have to avoid calling setCoefX.
+
+void InvertParDivFci::setCoefA(const Field3D& f) {
+  ASSERT1(localmesh == f.getMesh());
+  ASSERT1(location == f.getLocation());
+  A = withParallelSlices(f);
+  dirty = true;
+}
+
+void InvertParDivFci::setCoefB(const Field3D& f) {
+  ASSERT1(localmesh == f.getMesh());
+  ASSERT1(location == f.getLocation());
+  B = withParallelSlices(f);
+  dirty = true;
+}
+
 // Coefficients need values on virtual cells for Interp±: Neumann copy [notes §4.2]
 Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
   Field3D result = copy(f); // own data, so we don't modify the caller's field
+  // Could communicate before the copy so that they overlap, if the communication is (or can be
+  // made) async.
   localmesh->communicate(result);
   result.applyParallelBoundary("parallel_neumann_o1");
   return result;
@@ -197,6 +217,13 @@ Field3D InvertParDivFci::withParallelSlices(const Field3D& f) const {
 PetscCellOperator InvertParDivFci::assembleInterior() const {
   const auto& p = parallel;
 
+  // TODO: can we reuse any storage here?  We'd be inlining the PetscOperator's primitive operators;
+  // these basically amount to misc Petsc calls.  For example, the final *0.5 is just a MatScale,
+  // and we pay for a MatDuplicate to create the new matrix.
+  //
+  // The question is, we can get rid of a bunch of stuff but will avoiding the copies matter or is
+  // everything dominated by computation?
+
   // B on the forward / backward field-line segments, as diagonal matrices
   // [notes §3.5 step 5]
   const PetscForwardLegOperator B_plus = ops.diagonal(p.Interp_plus(B));
@@ -204,6 +231,10 @@ PetscCellOperator InvertParDivFci::assembleInterior() const {
 
   // Div_par(B Grad_par), averaged over the two sides (as in Div_par_K_Grad_par)
   // [notes §3.5 steps 6-7]
+
+  // TODO: Is this initialization of L a copy or do we avoid that?
+  // TODO: Why not Div_par_K_Grad_par here?
+
   PetscCellOperator L =
       (p.Div_minus * B_plus * p.Grad_plus + p.Div_plus * B_minus * p.Grad_minus) * 0.5;
 
