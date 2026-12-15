@@ -1,0 +1,78 @@
+# Reduced Dommaschk stellarator case for the fci InvertParDiv backend (see README.md).
+# Physics as hermes-3/examples/stellarator-3D/dommaschk-3D, on a reduced grid with
+# PetscOperators weights. run.sh selects the case: A (no preconditioner) or C
+# (preconditioner); everything else is set here.
+
+nout = 2
+timestep = 1e4
+
+# Parallel conduction on the RHS with PetscOperators (SOM). The preconditioner
+# matrix M is built from the same operator, so it must be true for case C.
+# (false = Div_par_K_Grad_par_mod, which M does not match.)
+use_petsc_operator = true
+
+[mesh]
+file = "dommaschk_36_8_128.fci.petsc.grid.nc"   # run.sh passes the absolute path
+
+[mesh:paralleltransform]
+type = fci
+
+[solver]
+type = cvode
+mxstep = 10000
+rtol = 1e-5
+atol = 1e-10
+diagnose = true   # one summary line at the end: CVODE: nsteps, nfevals, nniters, npevals, nliters
+# cvode_precon_method = user    # set by run.sh for case C
+
+[pardiv]
+type = fci        # used by EvolvePressure::precon in case C
+
+[petsc]
+# Inner solve M z = v (options prefix -pardiv_). bjacobi was the fastest choice:
+# hypre/LU give the same CVODE counts but redo an expensive setup on every
+# re-assembly of M.
+pardiv_ksp_type = gmres
+pardiv_pc_type = bjacobi
+
+[hermes]
+# Note: collisions are needed to be able to calculate parallel conduction
+components = (h+, e, braginskii_collisions, braginskii_conduction)
+
+Nnorm = 1e19  # Reference density [m^-3]
+Bnorm = 1   # Reference magnetic field [T]
+Tnorm = 150   # Reference temperature [eV]
+
+################################################################
+# Ions
+
+[h+]
+type = fixed_density, evolve_pressure, anomalous_diffusion
+
+AA = 1
+charge = 1
+anomalous_chi = 0.1
+thermal_conduction = true
+density = hermes:Nnorm
+
+[Ph+]
+function = 1.0 - 0.9 * x
+bndry_xin = dirichlet(1.0)  # Core boundary high density
+bndry_xout = dirichlet(0.1)   # All other boundaries low density
+
+################################################################
+# Electrons
+
+[e]
+type = fixed_density, evolve_pressure, anomalous_diffusion
+
+AA = 1.0 / 1836.0
+charge = -1
+anomalous_chi = 0.1
+thermal_conduction = true
+density = hermes:Nnorm
+
+[Pe]
+function = 1.0 - 0.9 * x
+bndry_xin = dirichlet(1.0)  # Core boundary high density
+bndry_xout = dirichlet(0.1)   # All other boundaries low density

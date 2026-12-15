@@ -1,0 +1,3 @@
+# generated grid and run output
+*.nc
+runs/
