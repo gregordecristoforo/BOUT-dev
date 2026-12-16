@@ -150,7 +150,7 @@ InvertParDivFci::InvertParDivFci(Options* opt, CELL_LOC location, Mesh* mesh_in)
   // Note we don't need this to be parallel, so if it blows up we could make it serial by somehow
   // bringing the entire mapping home and doing it locally and then distributing the result.
   // We should expect thousands of ranks in a realistic simulation.
-  printf("%d: makeNeumannOperator\n", getpid());
+  //printf("%d: makeNeumannOperator\n", getpid());
   const PetscCellOperator S{makeNeumannOperator(mapping, BoundaryDirection::Both)};
   // S is 4800x2 where each row appears to be (index, 1) which scarcely makes sense to me
   // Ah, matrices are or can be sparse so for row y: (x, value) this is (y, x) => value
